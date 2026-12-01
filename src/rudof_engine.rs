@@ -544,7 +544,7 @@ pub(crate) fn validate_turtle(data_ttl: &str, shapes_ttl: &str) -> Result<String
 /// the shapes were compiled on before. So the rudof path keeps the subset path's promises, with
 /// the same grants: 5 s for an ordinary caller, more by a `urn:cap:store:budget:<ms>` grant,
 /// the 120 s ceiling for root, and past it the caller is answered with a typed
-/// [`Error::Timeout`] naming the budget, never a partial report. (On wasm the budget runs its
+/// [`Error::OverBudget`] naming the budget, never a partial report. (On wasm the budget runs its
 /// work inline, so there, as on the subset path, nothing bounds the time.)
 ///
 /// ⚠ **What it cannot do is stop rudof.** rudof 0.3.24 offers no cancellation (no token, no
@@ -616,7 +616,7 @@ where
 }
 
 /// Refuse to go on once the caller has been answered with a timeout. The refusal reaches
-/// nobody (the caller already has its `Timeout`); it only ends the work at a seam this crate
+/// nobody (the caller already has its `OverBudget`); it only ends the work at a seam this crate
 /// owns, since rudof cannot be stopped inside `validate` (see [`run`]).
 fn still_wanted(token: &oxigraph::sparql::CancellationToken) -> Result<()> {
     if token.is_cancelled() {

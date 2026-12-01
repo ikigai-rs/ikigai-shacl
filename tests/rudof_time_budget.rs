@@ -14,7 +14,7 @@
 //! core and one of the process's overdue slots until the process exits. And this test fills
 //! every slot on purpose, after which every validation in the process is refused.
 //!
-//! Nothing here is a stopwatch. A `Timeout` only ever comes from the budget, and the budget it
+//! Nothing here is a stopwatch. An `OverBudget` here only ever comes from the budget, and the budget it
 //! names comes from the caller's capability; the cap is shown by WHICH answer each call gets,
 //! counted against the cap the crate states.
 #![cfg(feature = "rudof")]
@@ -152,7 +152,7 @@ fn a_runaway_validation_is_answered_at_its_budget_and_the_abandoned_work_is_capp
     let (mut timeouts, mut granted_timeouts, mut refused) = (0, 0, 0);
     for (millis, outcome) in &outcomes {
         match outcome {
-            Err(Error::Timeout(sentence)) => {
+            Err(Error::OverBudget { detail: sentence }) => {
                 assert!(
                     sentence.contains(&format!("time budget of {millis} ms")),
                     "the timeout names the {millis} ms its capability gets: {sentence}"

@@ -320,7 +320,7 @@ impl Report {
 /// Validate `data_ttl` against `shapes_ttl`, returning the full [`Report`] — what the
 /// `application/json` face serializes. rudof with the `rudof` feature, else [`core_shacl`].
 /// With `sparql` (which `rudof` implies), within the base time budget (5 s), past which it is
-/// refused with a typed `Error::Timeout` (a library call carries no capability to grant more);
+/// refused with a typed `Error::OverBudget` (a library call carries no capability to grant more);
 /// without it, within [`core_shacl::MAX_VALIDATION_WORK`], past which it is refused with a typed
 /// `Error::InvalidArgument`.
 pub fn validate_report(data_ttl: &str, shapes_ttl: &str) -> Result<Report> {

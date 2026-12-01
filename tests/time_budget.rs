@@ -39,7 +39,10 @@ fn a_slow_select_is_answered_at_the_time_budget() {
     let started = std::time::Instant::now();
     let outcome = validate_report(&data, &format!("{HEAD}{body}"));
     let took = started.elapsed();
-    assert!(matches!(outcome, Err(Error::Timeout(_))), "{outcome:?}");
+    assert!(
+        matches!(outcome, Err(Error::OverBudget { .. })),
+        "{outcome:?}"
+    );
     assert!(
         took < std::time::Duration::from_secs(30),
         "answered after {took:?}"

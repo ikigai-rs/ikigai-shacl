@@ -39,7 +39,10 @@ fn a_second_validation_answers_while_one_runaway_is_overdue() {
     let runaway = "ex:S sh:targetClass ex:Person ; sh:sparql [ sh:select \"\"\"SELECT $this (COUNT(*) AS ?n) WHERE { \
                    ?a ?b ?c . ?d ?e ?f . ?g ?h ?i . ?j ?k ?l . ?m ?n0 ?o . ?q ?r ?t } GROUP BY $this\"\"\" ] .";
     let outcome = validate_report(&data, &format!("{HEAD}{runaway}"));
-    assert!(matches!(outcome, Err(Error::Timeout(_))), "{outcome:?}");
+    assert!(
+        matches!(outcome, Err(Error::OverBudget { .. })),
+        "{outcome:?}"
+    );
 
     // Another caller's ordinary validation, with SPARQL of its own, while the runaway is overdue:
     // it is answered, with the verdict its data earns.

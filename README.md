@@ -276,7 +276,7 @@ parsed, refused when it holds a `SERVICE` anywhere, parsed on a stack sized for 
 evaluated through `ikigai_store::service::evaluator()`, which refuses every service. The whole
 validation runs inside an `ikigai_store::budget::EvaluationBudget`: the store's 5 s base for an
 ordinary caller (more by a `urn:cap:store:budget:<ms>` grant, the 120 s ceiling for root), past
-which the caller is answered with a typed timeout and the evaluation is told to stop.
+which the caller is answered with a typed `OverBudget` error and the evaluation is told to stop.
 
 **Without `sparql` the bound is work, not time.** The core-only build has no ikigai-store, so it
 counts work instead: one unit per triple parsed, shape compiled, value node, focus node or class
