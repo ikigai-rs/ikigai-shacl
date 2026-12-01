@@ -373,17 +373,17 @@ fn the_plan_shapes_validate_through_the_endpoint_in_this_build() {
     // Whichever validator this build serves `urn:shacl:validate` from, a plan door's request
     // (ikigai-cli's plan_space: the plan as `data`, ikigai_vocab::SHAPES inline, Turtle back)
     // answers with a report graph that says whether the plan conforms. The plan shapes carry
-    // `sh:select` constraints, so a build without `sparql` refuses them, naming the feature.
+    // `sh:select` and `sh:or`: the subset refuses them; rudof validates them.
     let kernel = Kernel::new(Arc::new(ikigai_shacl::space()));
     let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/plans");
     for (name, conforms) in [("ok-plan-linkcheck", true), ("bad-cli-two-feeds", false)] {
         let plan = std::fs::read_to_string(format!("{dir}/{name}.ttl")).unwrap();
         let report = issue(&kernel, &plan, ikigai_vocab::SHAPES, "text/turtle");
-        if !cfg!(feature = "sparql") {
-            let err = report.expect_err("a build without `sparql` answered the plan shapes");
+        if !cfg!(feature = "rudof") {
+            let err = report.expect_err("the subset answered shapes containing sh:or");
             assert!(
                 matches!(&err, Error::InvalidArgument { name, detail }
-                    if name == "shapes" && detail.contains("`sparql` feature")),
+                if name == "shapes" && (detail.contains("sh:or") || (!cfg!(feature = "sparql") && detail.contains("`sparql` feature")))),
                 "{err:?}"
             );
             continue;
