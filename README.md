@@ -205,7 +205,7 @@ on reqwest unconditionally, and `rudof_rdf`'s native target turns on tokio
 (and, through 0.3.39, oxigraph's `http-client`), so a feature flag on rudof itself could not remove them. And rudof's validator
 recurses along both graphs, so a deep enough input aborts the process that runs it (the bounds
 below refuse those inputs). A host that only validates shapes it ships, such as a plan door
-checking a plan against `ikigai_vocab::SHAPES`, links the subset instead: the reduced build is
+checking compatible shapes, can link the subset instead: the reduced build is
 87 packages against the default's 246, nothing beyond what `ikigai-store` alone links with
 default features off, with no reqwest, no tokio, no rudof and no `http-client` anywhere.
 
@@ -223,8 +223,8 @@ wasm-opt), the size it adds to a kernel that links ikigai-core alone:
 About half of what is left is the `regex` crate behind `sh:pattern`, taken with its `perf-*`
 features off (they were another 0.45 MB; matching stays linear time).
 
-**The subset**, which covers every construct in `ikigai_vocab::SHAPES` and a few cheap
-neighbors:
+**The subset** covers the constructs below. It refuses `ikigai_vocab::SHAPES` from
+vocab 0.5.7 because those shapes use `sh:or`; use the default rudof build for them:
 
 - targets: `sh:targetClass` (instances through `rdfs:subClassOf*`), an implicit class target
   (a shape that is also an `rdfs:Class`), `sh:targetNode`, `sh:targetSubjectsOf`,
@@ -276,7 +276,7 @@ parsed, refused when it holds a `SERVICE` anywhere, parsed on a stack sized for 
 evaluated through `ikigai_store::service::evaluator()`, which refuses every service. The whole
 validation runs inside an `ikigai_store::budget::EvaluationBudget`: the store's 5 s base for an
 ordinary caller (more by a `urn:cap:store:budget:<ms>` grant, the 120 s ceiling for root), past
-which the caller is answered with a typed timeout and the evaluation is told to stop.
+which the caller is answered with a typed `OverBudget` error and the evaluation is told to stop.
 
 **Without `sparql` the bound is work, not time.** The core-only build has no ikigai-store, so it
 counts work instead: one unit per triple parsed, shape compiled, value node, focus node or class
@@ -291,7 +291,7 @@ Turtle nesting bound applies in every build.
 
 **Held to rudof's verdicts.** `tests/differential.rs` runs both validators over `tests/plans/`
 (valid plans copied from ikigai-vocab's fixtures and ikigai-cli's plan tests, and a plan that
-breaks each shape and each SPARQL constraint of `ikigai_vocab::SHAPES`, 78 in all, every file
+breaks each shape and each SPARQL constraint of the checked-in vocab 0.4.2 shapes, 78 in all, every file
 naming its source) and over the parity corpus, and requires the same `sh:conforms` and the same
 results as (focus node, path, component, severity, value, source shape), read back from each
 engine's report graph, plus the same JSON face. Only two things differ, and both are stated

@@ -19,8 +19,9 @@
 //!
 //! The corpus is `tests/plans/` (valid plans copied from ikigai-vocab's fixtures and
 //! ikigai-cli's plan tests, and a plan that breaks each shape and each SPARQL constraint of
-//! `ikigai_vocab::SHAPES`, every file naming its source and what it expects) against
-//! `ikigai_vocab::SHAPES`, plus every case of the parity corpus `tests/corpus/`.
+//! the vocab 0.4.2 shapes, every file naming its source and what it expects) against
+//! the checked-in vocab 0.4.2 shapes, plus every case of the parity corpus `tests/corpus/`.
+//! Vocab 0.5.7 adds `sh:or`, which the subset explicitly refuses.
 
 #![cfg(feature = "rudof")]
 
@@ -133,7 +134,7 @@ fn plan_cases() -> Vec<Case> {
             Case {
                 name: p.file_stem().unwrap().to_string_lossy().into_owned(),
                 data,
-                shapes: ikigai_vocab::SHAPES.to_string(),
+                shapes: include_str!("plans-shapes-vocab-0.4.2.ttl").to_string(),
                 expect,
             }
         })
@@ -331,7 +332,7 @@ fn the_json_faces_agree_too() {
 
 #[test]
 fn the_authored_messages_agree() {
-    // Every shape in ikigai_vocab::SHAPES that can report a result carries a `sh:message`, so on
+    // Every shape in the vocab 0.4.2 fixture that can report a result carries a `sh:message`, so on
     // the plan corpus the JSON face's message is the shape's own, template resolved, on both.
     let mut by_case: BTreeMap<String, usize> = BTreeMap::new();
     for case in plan_cases() {

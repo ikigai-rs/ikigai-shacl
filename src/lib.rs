@@ -21,9 +21,9 @@
 //!   tree, and one that cannot be built without a network stack on native (rudof's IRI crate
 //!   links reqwest, and its RDF crate turns on tokio).
 //! - **[`core_shacl`]**, always compiled: a subset validator with no rudof, no network stack and
-//!   no recursion over either graph, for a host that turns `rudof` off. It covers what
-//!   `ikigai_vocab::SHAPES` uses and a few cheap neighbors, and REFUSES, by name, every SHACL
-//!   term outside that subset rather than skip a constraint it does not understand. Its
+//!   no recursion over either graph, for a host that turns `rudof` off. It REFUSES, by name, every SHACL
+//!   term outside that subset rather than skip a constraint it does not understand. Vocab 0.5.7
+//!   shapes use `sh:or` and require rudof. Its
 //!   `sh:sparql` / `sh:select` constraints come with the **`sparql`** feature (which `rudof`
 //!   implies), and with it oxigraph's store and ikigai-store's guards and time budget. With
 //!   default features off it is the CORE constraints alone, on oxrdf and oxttl (ledger #2107):
@@ -320,7 +320,7 @@ impl Report {
 /// Validate `data_ttl` against `shapes_ttl`, returning the full [`Report`] — what the
 /// `application/json` face serializes. rudof with the `rudof` feature, else [`core_shacl`].
 /// With `sparql` (which `rudof` implies), within the base time budget (5 s), past which it is
-/// refused with a typed `Error::Timeout` (a library call carries no capability to grant more);
+/// refused with a typed `Error::OverBudget` (a library call carries no capability to grant more);
 /// without it, within [`core_shacl::MAX_VALIDATION_WORK`], past which it is refused with a typed
 /// `Error::InvalidArgument`.
 pub fn validate_report(data_ttl: &str, shapes_ttl: &str) -> Result<Report> {
