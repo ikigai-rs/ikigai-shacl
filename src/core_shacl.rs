@@ -3,16 +3,20 @@
 //! rudof cannot be built without a network stack on native (`rudof_iri` links reqwest,
 //! and `rudof_rdf`'s native target turns on tokio), and its validator
 //! recurses along both graphs. A host that only needs compatible shapes can turn the `rudof`
-//! feature off and use this validator instead. Vocab 0.5.7 shapes use `sh:or`, which this
-//! subset refuses.
+//! feature off and use this validator instead.
 //!
 //! # The subset
 //!
 //! - **Targets**: `sh:targetClass` (instances through `rdfs:subClassOf*`), implicit class
 //!   targets (a shape that is also an `rdfs:Class`), `sh:targetNode`, `sh:targetSubjectsOf`,
 //!   `sh:targetObjectsOf`.
-//! - **Shapes**: node shapes, and property shapes whose `sh:path` is a single predicate IRI;
+//! - **Shapes**: node shapes, and property shapes whose `sh:path` is a single predicate IRI or
+//!   a sequence path of predicate IRIs (an RDF list of two or more, such as
+//!   `( ik:practiceCheck ik:checkResult )`);
 //!   `sh:property`, `sh:node`, `sh:message`, and `sh:closed` with `sh:ignoredProperties`.
+//! - **Logical constraints** (SHACL 1.0 §4.6): `sh:not`, `sh:and`, `sh:or` and `sh:xone`, each
+//!   checking every value node's conformance to its operand shapes, with one result per value
+//!   node that fails (`sh:OrConstraintComponent` and its siblings, as rudof reports them).
 //! - **Constraints**: `sh:class`, `sh:datatype`, `sh:nodeKind`, `sh:minCount`, `sh:maxCount`,
 //!   `sh:in`, `sh:hasValue`, `sh:pattern` (with `sh:flags`), `sh:minLength`, `sh:maxLength`,
 //!   `sh:minInclusive`, `sh:maxInclusive`, `sh:minExclusive`, `sh:maxExclusive`.
@@ -34,8 +38,9 @@
 //! # No recursion
 //!
 //! Nothing here recurses over either graph: shape references are checked for cycles with an
-//! explicit work list, conformance to a `sh:node` shape is computed bottom-up from a stack
-//! (each shape strictly below the one that refers to it, since a cycle is refused), and
+//! explicit work list, conformance to a `sh:node` shape or to an operand of `sh:not`, `sh:and`,
+//! `sh:or` or `sh:xone` is computed bottom-up from a stack (each shape strictly below the one
+//! that refers to it, since a cycle is refused), and
 //! subclass closures and RDF lists are walked iteratively with a visited set. The only
 //! recursion left is the RDF and SPARQL libraries' own: a triple term is copied once per level
 //! (bounded by [`crate::MAX_TURTLE_NESTING`] before parsing), and each `sh:select` is parsed and
@@ -163,6 +168,11 @@ const SUPPORTED_PREDICATES: &[&str] = &[
     "message",
     "closed",
     "ignoredProperties",
+    // logical constraints, whose operands are shapes
+    "not",
+    "and",
+    "or",
+    "xone",
     // core constraints
     "class",
     "datatype",
@@ -214,6 +224,10 @@ const SHAPE_PREDICATES: &[&str] = &[
     "property",
     "path",
     "node",
+    "not",
+    "and",
+    "or",
+    "xone",
     "closed",
     "class",
     "datatype",
@@ -289,12 +303,52 @@ struct Compiled {
 struct Shape {
     /// The shape's node in the shapes graph: `sh:sourceShape`.
     node: NamedOrBlankNode,
-    /// A property shape's predicate path.
-    path: Option<NamedNode>,
+    /// A property shape's path.
+    path: Option<Path>,
     targets: Vec<Target>,
     constraints: Vec<Constraint>,
     properties: Vec<ShapeId>,
     messages: Vec<Literal>,
+}
+
+/// A property shape's `sh:path`: a predicate IRI, or a sequence of them.
+#[derive(Clone)]
+enum Path {
+    Predicate(NamedNode),
+    /// Two or more predicates, walked in order.
+    Sequence(Vec<NamedNode>),
+}
+
+impl Path {
+    /// The path as rudof renders it on the JSON face and into `{?path}`: a predicate as its
+    /// IRI, a sequence as `(<a> / <b>)` without the brackets, `(a / b)`.
+    fn shown(&self) -> String {
+        match self {
+            Path::Predicate(p) => p.as_str().to_string(),
+            Path::Sequence(ps) => format!(
+                "({})",
+                ps.iter()
+                    .map(NamedNode::as_str)
+                    .collect::<Vec<_>>()
+                    .join(" / ")
+            ),
+        }
+    }
+
+    /// The path as rudof writes it into a `sh:select`'s `$PATH`: `<p>`, or `(<a>/<b>)`.
+    #[cfg(feature = "sparql")]
+    fn sparql(&self) -> String {
+        match self {
+            Path::Predicate(p) => format!("<{}>", p.as_str()),
+            Path::Sequence(ps) => format!(
+                "({})",
+                ps.iter()
+                    .map(|p| format!("<{}>", p.as_str()))
+                    .collect::<Vec<_>>()
+                    .join("/")
+            ),
+        }
+    }
 }
 
 enum Target {
@@ -335,6 +389,14 @@ enum Constraint {
     MaxLength(u64),
     Range(Range, Literal),
     Node(ShapeId),
+    /// `sh:not`: the value node must not conform to the shape.
+    Not(ShapeId),
+    /// `sh:and`: the value node must conform to every shape.
+    And(Vec<ShapeId>),
+    /// `sh:or`: the value node must conform to at least one shape.
+    Or(Vec<ShapeId>),
+    /// `sh:xone`: the value node must conform to exactly one shape.
+    Xone(Vec<ShapeId>),
     #[cfg(feature = "sparql")]
     Sparql(Box<SparqlConstraint>),
     /// `sh:closed true`: the predicates a value node may have, which are the paths of the
@@ -367,12 +429,29 @@ impl Constraint {
             Constraint::Range(Range::MinExclusive, _) => "MinExclusiveConstraintComponent",
             Constraint::Range(Range::MaxExclusive, _) => "MaxExclusiveConstraintComponent",
             Constraint::Node(_) => "NodeConstraintComponent",
+            Constraint::Not(_) => "NotConstraintComponent",
+            Constraint::And(_) => "AndConstraintComponent",
+            Constraint::Or(_) => "OrConstraintComponent",
+            Constraint::Xone(_) => "XoneConstraintComponent",
             #[cfg(feature = "sparql")]
             Constraint::Sparql(_) => "SPARQLConstraintComponent",
             Constraint::Closed(_) => "ClosedConstraintComponent",
         }
     }
+
+    /// The shapes this constraint asks a value node's conformance to: the `sh:node` shape, or
+    /// the operands of a logical constraint. Empty for every other constraint.
+    fn shapes(&self) -> &[ShapeId] {
+        match self {
+            Constraint::Node(t) | Constraint::Not(t) => std::slice::from_ref(t),
+            Constraint::And(ts) | Constraint::Or(ts) | Constraint::Xone(ts) => ts,
+            _ => &[],
+        }
+    }
 }
+
+/// The SHACL predicates whose object is a list of shapes.
+const SHAPE_LISTS: &[&str] = &["and", "or", "xone"];
 
 /// Parse caller Turtle strictly, refusing first any triple-term nesting past
 /// [`crate::MAX_TURTLE_NESTING`], and charging one unit of `work` per triple. `role` is the
@@ -558,16 +637,23 @@ fn compile(shapes_ttl: &str, work: &mut Work) -> Result<Compiled> {
         if typed_shape || local.is_some_and(|l| SHAPE_PREDICATES.contains(&l)) {
             add(t.subject.clone(), &mut nodes);
         }
-        if matches!(local, Some("node" | "property")) {
-            let target = as_node(t.object.as_ref()).ok_or_else(|| {
-                refuse(format!(
-                    "`sh:{}` of {} must name a shape (an IRI or a blank node), not {}",
-                    local.unwrap_or_default(),
-                    shown(&t.subject),
-                    t.object
-                ))
-            })?;
+        let not_a_shape = |object: &RdfTerm| {
+            refuse(format!(
+                "`sh:{}` of {} must name a shape (an IRI or a blank node), not {object}",
+                local.unwrap_or_default(),
+                shown(&t.subject),
+            ))
+        };
+        if matches!(local, Some("node" | "property" | "not")) {
+            let target = as_node(t.object.as_ref()).ok_or_else(|| not_a_shape(&t.object))?;
             add(target, &mut nodes);
+        }
+        if let Some(list) = local.filter(|l| SHAPE_LISTS.contains(l)) {
+            let what = format!("`sh:{list}` of {}", shown(&t.subject));
+            for member in list_members(&graph, t.object.as_ref(), &what)? {
+                let target = as_node(member.as_ref()).ok_or_else(|| not_a_shape(&member))?;
+                add(target, &mut nodes);
+            }
         }
     }
     // A deterministic order, so the report is too.
@@ -601,16 +687,44 @@ fn compile(shapes_ttl: &str, work: &mut Work) -> Result<Compiled> {
             }
         };
 
-        // The path: a single predicate IRI, or nothing (a node shape).
+        // The path: a single predicate IRI, a sequence of two or more, or nothing (a node
+        // shape).
+        let complex = || {
+            unsupported(&format!(
+                "a complex property path (the `sh:path` of {} is neither a predicate IRI nor a \
+                 sequence of predicate IRIs)",
+                shown(node)
+            ))
+        };
         let path = match objects("path").as_slice() {
             [] => None,
-            [RdfTerm::NamedNode(p)] => Some(p.clone()),
-            [_] => {
-                return Err(unsupported(&format!(
-                    "a complex property path (the `sh:path` of {} is not a predicate IRI)",
-                    shown(node)
-                )))
+            [RdfTerm::NamedNode(p)] if p.as_ref() != rdf::NIL => Some(Path::Predicate(p.clone())),
+            [RdfTerm::BlankNode(head)] => {
+                let head = NamedOrBlankNode::from(head.clone());
+                if graph
+                    .objects_for_subject_predicate(&head, rdf::FIRST)
+                    .next()
+                    .is_none()
+                {
+                    return Err(complex());
+                }
+                let what = format!("the `sh:path` of {}", shown(node));
+                let mut steps = Vec::new();
+                for member in list_members(&graph, RdfTerm::from(head).as_ref(), &what)? {
+                    match member {
+                        RdfTerm::NamedNode(p) => steps.push(p),
+                        _ => return Err(complex()),
+                    }
+                }
+                if steps.len() < 2 {
+                    return Err(refuse(format!(
+                        "{what} is a sequence path of {} member, and SHACL requires at least two",
+                        steps.len()
+                    )));
+                }
+                Some(Path::Sequence(steps))
             }
+            [_] => return Err(complex()),
             _ => {
                 return Err(refuse(format!(
                     "{} has more than one `sh:path`",
@@ -739,9 +853,27 @@ fn compile(shapes_ttl: &str, work: &mut Work) -> Result<Compiled> {
                 constraints.push(Constraint::Range(range, l));
             }
         }
+        let shape_id = |t: &RdfTerm| -> ShapeId {
+            ids[&as_node(t.as_ref()).expect("checked when the shapes were collected")]
+        };
         for t in objects("node") {
-            let target = as_node(t.as_ref()).expect("checked when the shapes were collected");
-            constraints.push(Constraint::Node(ids[&target]));
+            constraints.push(Constraint::Node(shape_id(&t)));
+        }
+        // The logical constraints (SHACL 1.0 §4.6). Their lists were walked, and each member
+        // checked to be a shape, when the shapes were collected.
+        for t in objects("not") {
+            constraints.push(Constraint::Not(shape_id(&t)));
+        }
+        for (local, make) in [
+            ("and", Constraint::And as fn(Vec<ShapeId>) -> Constraint),
+            ("or", Constraint::Or),
+            ("xone", Constraint::Xone),
+        ] {
+            for t in objects(local) {
+                let what = format!("`sh:{local}` of {}", shown(node));
+                let members = list_members(&graph, t.as_ref(), &what)?;
+                constraints.push(make(members.iter().map(shape_id).collect()));
+            }
         }
         // `sh:closed`, with `sh:ignoredProperties`: a value node may have only the predicates of
         // the shape's own property shapes, and those it ignores. `sh:ignoredProperties` is
@@ -904,7 +1036,7 @@ fn pattern(source: &str, flags: Option<&str>) -> Result<regex::Regex> {
 fn sparql_constraint(
     graph: &Graph,
     term: &RdfTerm,
-    path: Option<&NamedNode>,
+    path: Option<&Path>,
 ) -> Result<(SparqlConstraint, String)> {
     let node = as_node(term.as_ref()).ok_or_else(|| {
         refuse(format!(
@@ -929,12 +1061,9 @@ fn sparql_constraint(
         .collect::<Result<Vec<_>>>()?;
 
     // `$PATH` as rudof writes it: the shape's path, or nothing on a node shape.
-    let text = select.value().replace(
-        "$PATH",
-        &path
-            .map(|p| format!("<{}>", p.as_str()))
-            .unwrap_or_default(),
-    );
+    let text = select
+        .value()
+        .replace("$PATH", &path.map(Path::sparql).unwrap_or_default());
     ikigai_store::limits::check_sparql(&text, SHAPES_ARG)?;
 
     // The declared prefixes go to the parser as prefixes, never into the text.
@@ -1022,17 +1151,14 @@ fn prefixes(graph: &Graph, constraint: &NamedOrBlankNode) -> Result<Vec<(String,
     Ok(out)
 }
 
-/// Refuse a cycle of shape references (`sh:node`, `sh:property`), found by Kahn's algorithm
-/// over an explicit queue. A caller cannot supply shapes on the plan path, so a recursive shape
+/// Refuse a cycle of shape references (`sh:node`, `sh:property`, and the operands of `sh:not`,
+/// `sh:and`, `sh:or` and `sh:xone`), found by Kahn's algorithm over an explicit queue. A caller cannot supply shapes on the plan path, so a recursive shape
 /// is refused here rather than bounded: the rudof path is the one that validates those.
 fn refuse_reference_cycles(shapes: &[Shape]) -> Result<()> {
     let edges = |s: &Shape| -> Vec<ShapeId> {
         s.constraints
             .iter()
-            .filter_map(|c| match c {
-                Constraint::Node(t) => Some(*t),
-                _ => None,
-            })
+            .flat_map(|c| c.shapes().iter().copied())
             .chain(s.properties.iter().copied())
             .collect()
     };
@@ -1061,8 +1187,8 @@ fn refuse_reference_cycles(shapes: &[Shape]) -> Result<()> {
         .map(|i| shown(&shapes[i].node))
         .unwrap_or_default();
     Err(unsupported(&format!(
-        "a recursive shape (a cycle of `sh:node` / `sh:property` references through \
-         {on_cycle})"
+        "a recursive shape (a cycle of `sh:node`, `sh:property`, `sh:not`, `sh:and`, `sh:or` or \
+         `sh:xone` references through {on_cycle})"
     )))
 }
 
@@ -1073,7 +1199,7 @@ fn refuse_reference_cycles(shapes: &[Shape]) -> Result<()> {
 /// One validation result.
 struct Res {
     focus: RdfTerm,
-    path: Option<NamedNode>,
+    path: Option<Path>,
     component: &'static str,
     source: NamedOrBlankNode,
     value: Option<RdfTerm>,
@@ -1095,6 +1221,10 @@ fn default_message(constraint: &Constraint) -> String {
         Constraint::MaxLength(n) => format!("MaxLength({n}) not satisfied"),
         Constraint::Range(_, l) => format!("Range constraint not satisfied for {l}"),
         Constraint::Node(_) => "Node constraint not satisfied".to_string(),
+        Constraint::Not(_) => "Not constraint not satisfied".to_string(),
+        Constraint::And(_) => "And constraint not satisfied".to_string(),
+        Constraint::Or(_) => "Or constraint not satisfied".to_string(),
+        Constraint::Xone(_) => "Xone constraint not satisfied".to_string(),
         #[cfg(feature = "sparql")]
         Constraint::Sparql(_) => String::new(),
         Constraint::Closed(_) => "Closed constraint not satisfied".to_string(),
@@ -1140,7 +1270,8 @@ struct Run<'a> {
     work: Work,
     /// Each class's subclasses (itself included), computed once.
     subclasses: HashMap<NamedNode, HashSet<RdfTerm>>,
-    /// Whether a node conforms to a shape, for `sh:node`: filled bottom-up by [`Run::prepare`].
+    /// Whether a node conforms to a shape, for `sh:node` and the logical constraints: filled
+    /// bottom-up by [`Run::prepare`].
     conforms: HashMap<(RdfTerm, ShapeId), bool>,
 }
 
@@ -1168,20 +1299,36 @@ impl Run<'_> {
     }
 
     /// The value nodes of `shape` at `focus`: the focus itself for a node shape, its values
-    /// along the predicate for a property shape. One unit of work each, and one for the walk.
+    /// along the path for a property shape (a sequence walked one step at a time, each step's
+    /// nodes deduplicated, as a path's value nodes are a set). One unit of work each, and one
+    /// for each step of the walk.
     fn values(&mut self, focus: &RdfTerm, shape: &Shape) -> Result<Vec<RdfTerm>> {
-        let values: Vec<RdfTerm> = match &shape.path {
-            None => vec![focus.clone()],
-            Some(p) => match as_node(focus.as_ref()) {
-                Some(node) => self
-                    .data
-                    .objects_for_subject_predicate(&node, p)
-                    .map(TermRef::into_owned)
-                    .collect(),
-                None => Vec::new(),
-            },
+        let steps: &[NamedNode] = match &shape.path {
+            None => {
+                self.charge(2)?;
+                return Ok(vec![focus.clone()]);
+            }
+            Some(Path::Predicate(p)) => std::slice::from_ref(p),
+            Some(Path::Sequence(ps)) => ps,
         };
-        self.charge(values.len() + 1)?;
+        let mut values = vec![focus.clone()];
+        for p in steps {
+            let mut next = Vec::new();
+            let mut seen = HashSet::new();
+            for v in &values {
+                let Some(node) = as_node(v.as_ref()) else {
+                    continue;
+                };
+                for o in self.data.objects_for_subject_predicate(&node, p) {
+                    let o = o.into_owned();
+                    if seen.insert(o.clone()) {
+                        next.push(o);
+                    }
+                }
+            }
+            self.charge(next.len() + 1)?;
+            values = next;
+        }
         Ok(values)
     }
 
@@ -1266,8 +1413,9 @@ impl Run<'_> {
         Ok(out)
     }
 
-    /// The `(node, shape)` pairs a validation of `shape` at `focus` asks `sh:node` about,
-    /// through its property shapes (an explicit work list, not a recursion).
+    /// The `(node, shape)` pairs a validation of `shape` at `focus` asks `sh:node`, `sh:not`,
+    /// `sh:and`, `sh:or` and `sh:xone` about, through its property shapes (an explicit work
+    /// list, not a recursion).
     fn node_questions(
         &mut self,
         focus: &RdfTerm,
@@ -1280,8 +1428,8 @@ impl Run<'_> {
             let s = &compiled.shapes[x];
             let values = self.values(&v, s)?;
             for c in &s.constraints {
-                if let Constraint::Node(t) = c {
-                    out.extend(values.iter().map(|w| (w.clone(), *t)));
+                for &t in c.shapes() {
+                    out.extend(values.iter().map(|w| (w.clone(), t)));
                 }
             }
             for &p in &s.properties {
@@ -1291,7 +1439,7 @@ impl Run<'_> {
         Ok(out)
     }
 
-    /// Answer every `sh:node` question a validation of `shape` at `focus` will ask, bottom-up
+    /// Answer every conformance question (`sh:node` and the logical constraints) a validation of `shape` at `focus` will ask, bottom-up
     /// from an explicit stack. Each question's shape sits strictly below the shape asking it
     /// (a cycle of references was refused), so this ends, and when a pair is finished every
     /// question it asks is already answered.
@@ -1327,7 +1475,7 @@ impl Run<'_> {
 
     /// Validate `focus` against `shape`, appending its results: the shape's own constraints,
     /// and those of its property shapes at its value nodes (an explicit work list). Every
-    /// `sh:node` question must already be answered ([`Run::prepare`]).
+    /// conformance question must already be answered ([`Run::prepare`]).
     fn evaluate(&mut self, focus: &RdfTerm, shape: ShapeId, out: &mut Vec<Res>) -> Result<()> {
         let compiled = self.compiled;
         let mut todo = vec![(focus.clone(), shape)];
@@ -1354,7 +1502,7 @@ impl Run<'_> {
         out: &mut Vec<Res>,
     ) -> Result<()> {
         // Each failure's value, and its result path: the shape's own, except for `sh:closed`.
-        let mut failed: Vec<(Option<RdfTerm>, Option<NamedNode>)> = Vec::new();
+        let mut failed: Vec<(Option<RdfTerm>, Option<Path>)> = Vec::new();
         match c {
             Constraint::MinCount(n) => {
                 if (values.len() as u64) < *n {
@@ -1385,7 +1533,10 @@ impl Run<'_> {
                         scanned += 1;
                         let predicate = t.predicate.into_owned();
                         if !allowed.contains(&predicate) {
-                            failed.push((Some(t.object.into_owned()), Some(predicate)));
+                            failed.push((
+                                Some(t.object.into_owned()),
+                                Some(Path::Predicate(predicate)),
+                            ));
                         }
                     }
                     self.charge(scanned)?;
@@ -1408,7 +1559,7 @@ impl Run<'_> {
             let bindings = [
                 ("this", Some(lexical(focus))),
                 ("value", value.as_ref().map(lexical)),
-                ("path", path.as_ref().map(|p| p.as_str().to_string())),
+                ("path", path.as_ref().map(Path::shown)),
             ];
             let messages = messages
                 .iter()
@@ -1487,13 +1638,29 @@ impl Run<'_> {
                 },
                 _ => false,
             },
-            Constraint::Node(t) => *self.conforms.get(&(w.clone(), *t)).ok_or_else(|| {
-                Error::Endpoint(
-                    "urn:shacl:validate: a `sh:node` question was not answered before it \
-                         was asked (a defect in the subset validator)"
-                        .to_string(),
-                )
-            })?,
+            Constraint::Node(t) => self.conformed(w, *t)?,
+            Constraint::Not(t) => !self.conformed(w, *t)?,
+            Constraint::And(ts) => {
+                let mut all = true;
+                for &t in ts {
+                    all &= self.conformed(w, t)?;
+                }
+                all
+            }
+            Constraint::Or(ts) => {
+                let mut any = false;
+                for &t in ts {
+                    any |= self.conformed(w, t)?;
+                }
+                any
+            }
+            Constraint::Xone(ts) => {
+                let mut conforming = 0usize;
+                for &t in ts {
+                    conforming += usize::from(self.conformed(w, t)?);
+                }
+                conforming == 1
+            }
             Constraint::MinCount(_)
             | Constraint::MaxCount(_)
             | Constraint::HasValue(_)
@@ -1501,6 +1668,22 @@ impl Run<'_> {
             #[cfg(feature = "sparql")]
             Constraint::Sparql(_) => true,
         })
+    }
+
+    /// Whether `w` conforms to `shape`, as [`Run::prepare`] answered it. One unit of work.
+    fn conformed(&mut self, w: &RdfTerm, shape: ShapeId) -> Result<bool> {
+        self.charge(1)?;
+        self.conforms
+            .get(&(w.clone(), shape))
+            .copied()
+            .ok_or_else(|| {
+                Error::Endpoint(
+                    "urn:shacl:validate: a conformance question (`sh:node`, `sh:not`, `sh:and`, \
+                 `sh:or` or `sh:xone`) was not answered before it was asked (a defect in the \
+                 subset validator)"
+                        .to_string(),
+                )
+            })
     }
 
     /// A `sh:sparql` constraint at `focus`: one result per solution, as SHACL-SPARQL defines
@@ -1547,7 +1730,7 @@ impl Run<'_> {
                 .cloned()
                 .unwrap_or_else(|| focus.clone());
             let path = match solution.get("path") {
-                Some(RdfTerm::NamedNode(p)) => Some(p.clone()),
+                Some(RdfTerm::NamedNode(p)) => Some(Path::Predicate(p.clone())),
                 _ => shape.path.clone(),
             };
             let value = solution
@@ -1950,7 +2133,7 @@ fn report(conforms: bool, results: &[Res]) -> Report {
         .iter()
         .map(|r| ReportResult {
             focus_node: focus_string(&r.focus),
-            path: r.path.as_ref().map(|p| p.as_str().to_string()),
+            path: r.path.as_ref().map(Path::shown),
             component: format!("{SH}{}", r.component),
             message: message_term(&r.messages),
             value: r.value.as_ref().map(term_json),
@@ -1989,11 +2172,29 @@ fn report_graph(conforms: bool, results: &[Res]) -> Vec<Triple> {
             push(sh("resultMessage"), m.clone().into());
         }
         push(sh("sourceShape"), r.source.clone().into());
-        if let Some(p) = &r.path {
-            push(sh("resultPath"), p.clone().into());
-        }
         if let Some(v) = &r.value {
             push(sh("value"), v.clone());
+        }
+        match &r.path {
+            None => {}
+            Some(Path::Predicate(p)) => {
+                triples.push(Triple::new(node.clone(), sh("resultPath"), p.clone()));
+            }
+            // A sequence path is an RDF list, as in the shapes graph: its cells are minted here,
+            // `result.N.path.M`, and skolemized with the rest of the report.
+            Some(Path::Sequence(ps)) => {
+                let cell = |j: usize| BlankNode::new_unchecked(format!("result.{i}.path.{j}"));
+                triples.push(Triple::new(node.clone(), sh("resultPath"), cell(0)));
+                for (j, p) in ps.iter().enumerate() {
+                    triples.push(Triple::new(cell(j), rdf::FIRST.into_owned(), p.clone()));
+                    let rest: RdfTerm = if j + 1 < ps.len() {
+                        cell(j + 1).into()
+                    } else {
+                        rdf::NIL.into_owned().into()
+                    };
+                    triples.push(Triple::new(cell(j), rdf::REST.into_owned(), rest));
+                }
+            }
         }
     }
     triples

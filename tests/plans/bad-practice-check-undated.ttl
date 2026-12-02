@@ -1,0 +1,10 @@
+# Written for this repository (ledger #4642): a Pass
+# practice check with a summary but no date conforms to neither operand of
+# urn:ikigai:shape:practice-check-evidenced's sh:or (ikigai-vocab 0.5.7): one result, from
+# sh:OrConstraintComponent.
+# expect: urn:ikigai:shape:practice-check-evidenced OrConstraintComponent
+@prefix ik: <https://ikigai-rs.dev/ns#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+
+<urn:ikigai:practice:statement:id:a11y:check> ik:checkResult ik:PassResult ;
+    ik:checkSummary "the screen reader pass found no barrier" .

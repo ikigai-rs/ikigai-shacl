@@ -1,0 +1,8 @@
+# Written for this repository (ledger #4642): a Blocked
+# practice check needs no summary or date, so it conforms through the first operand of
+# urn:ikigai:shape:practice-check-evidenced's sh:or (ikigai-vocab 0.5.7).
+# expect: conforms
+@prefix ik: <https://ikigai-rs.dev/ns#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+
+<urn:ikigai:practice:statement:id:a11y:check> ik:checkResult ik:BlockedResult .
