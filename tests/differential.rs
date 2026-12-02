@@ -19,9 +19,9 @@
 //!
 //! The corpus is `tests/plans/` (valid plans copied from ikigai-vocab's fixtures and
 //! ikigai-cli's plan tests, and a plan that breaks each shape and each SPARQL constraint of
-//! the vocab 0.4.2 shapes, every file naming its source and what it expects) against
-//! the checked-in vocab 0.4.2 shapes, plus every case of the parity corpus `tests/corpus/`.
-//! Vocab 0.5.7 adds `sh:or`, which the subset explicitly refuses.
+//! the plan shapes, every file naming its source and what it expects) against the current
+//! `ikigai_vocab::SHAPES`, plus every case of the parity corpus `tests/corpus/`, plus the
+//! logical-constraint cases in [`LOGICAL`] (`sh:not`, `sh:and`, `sh:or`, `sh:xone`).
 
 #![cfg(feature = "rudof")]
 
@@ -134,7 +134,7 @@ fn plan_cases() -> Vec<Case> {
             Case {
                 name: p.file_stem().unwrap().to_string_lossy().into_owned(),
                 data,
-                shapes: include_str!("plans-shapes-vocab-0.4.2.ttl").to_string(),
+                shapes: ikigai_vocab::SHAPES.to_string(),
                 expect,
             }
         })
@@ -332,8 +332,8 @@ fn the_json_faces_agree_too() {
 
 #[test]
 fn the_authored_messages_agree() {
-    // Every shape in the vocab 0.4.2 fixture that can report a result carries a `sh:message`, so on
-    // the plan corpus the JSON face's message is the shape's own, template resolved, on both.
+    // Every shape in the vocabulary that can report a result carries a `sh:message`, so on the
+    // plan corpus the JSON face's message is the shape's own, template resolved, on both.
     let mut by_case: BTreeMap<String, usize> = BTreeMap::new();
     for case in plan_cases() {
         if RUDOF_FAILS.contains(&case.name.as_str()) {
@@ -342,9 +342,20 @@ fn the_authored_messages_agree() {
         let rudof = ikigai_shacl::validate_report(&case.data, &case.shapes).unwrap();
         let core = core_shacl::validate_report(&case.data, &case.shapes).unwrap();
         for (r, c) in rudof.violations.iter().zip(&core.violations) {
-            // rudof's `sh:node` result carries only its own default message, never the shape's
-            // (shacl 0.3.24 `Node::validate`): the one place the authored message is not used.
-            if r.component.ends_with("#NodeConstraintComponent") {
+            // rudof's `sh:node`, `sh:not`, `sh:and`, `sh:or` and `sh:xone` results carry only
+            // its own default message, never the shape's (shacl 0.3.42 `Node::validate`,
+            // `Or::validate` and their siblings): the places the authored message is not used.
+            // The subset validator reports the shape's `sh:message`, as SHACL 1.0 §2.1.5 says.
+            if [
+                "#NodeConstraintComponent",
+                "#NotConstraintComponent",
+                "#AndConstraintComponent",
+                "#OrConstraintComponent",
+                "#XoneConstraintComponent",
+            ]
+            .iter()
+            .any(|c| r.component.ends_with(c))
+            {
                 continue;
             }
             assert_eq!(r.message, c.message, "[{}] {}", case.name, r.component);
@@ -352,4 +363,171 @@ fn the_authored_messages_agree() {
         }
     }
     assert!(by_case.values().sum::<usize>() > 60, "{by_case:?}");
+}
+
+// ------------------------------------------------------------------ the logical constraints
+
+const PREFIXES: &str = "@prefix sh: <http://www.w3.org/ns/shacl#> .\n\
+                        @prefix xsd: <http://www.w3.org/2001/XMLSchema#> .\n\
+                        @prefix ex: <http://example.org/> .\n";
+
+/// The data every [`LOGICAL`] case validates: `ex:a` has a string name and an age, `ex:b` an
+/// integer name, `ex:c` nothing, and `ex:a` knows `ex:b` and `ex:c`.
+const LOGICAL_DATA: &str = "@prefix ex: <http://example.org/> .\n\
+    @prefix xsd: <http://www.w3.org/2001/XMLSchema#> .\n\
+    ex:a a ex:Person ; ex:name \"Alice\" ; ex:age 30 ; ex:knows ex:b , ex:c .\n\
+    ex:b a ex:Person ; ex:name 7 .\n\
+    ex:c a ex:Person .\n";
+
+/// `(name, shapes after the prefixes, whether the data conforms)`: each logical constraint
+/// conforming and not, at a node shape, under `sh:property` and under `sh:node`, with operands
+/// that are node shapes, property shapes and blank nodes, and a sequence path beside them.
+const LOGICAL: &[(&str, &str, bool)] = &[
+    ("or-conforms", "ex:S sh:targetNode ex:a ; sh:or ( [ sh:class ex:Robot ] [ sh:class ex:Person ] ) .", true),
+    ("or-fails", "ex:S sh:targetClass ex:Person ; sh:or ( ex:Named ex:Aged ) .\n\
+        ex:Named sh:property [ sh:path ex:name ; sh:minCount 1 ; sh:datatype xsd:string ] .\n\
+        ex:Aged sh:property [ sh:path ex:age ; sh:minCount 1 ] .", false),
+    ("or-empty-fails", "ex:S sh:targetNode ex:a ; sh:or () .", false),
+    ("and-conforms", "ex:S sh:targetNode ex:a ; sh:and ( ex:Named ex:Aged ) .\n\
+        ex:Named sh:property [ sh:path ex:name ; sh:minCount 1 ] .\n\
+        ex:Aged sh:property [ sh:path ex:age ; sh:minCount 1 ] .", true),
+    ("and-fails", "ex:S sh:targetClass ex:Person ; sh:and ( ex:Named ex:Aged ) .\n\
+        ex:Named sh:property [ sh:path ex:name ; sh:minCount 1 ] .\n\
+        ex:Aged sh:property [ sh:path ex:age ; sh:minCount 1 ] .", false),
+    ("not-conforms", "ex:S sh:targetNode ex:a ; sh:not [ sh:class ex:Robot ] .", true),
+    ("not-fails", "ex:S sh:targetClass ex:Person ; sh:not [ sh:property [ sh:path ex:name ; sh:minCount 1 ] ] .", false),
+    ("xone-one", "ex:S sh:targetNode ex:a ; sh:xone ( [ sh:class ex:Person ] [ sh:class ex:Robot ] ) .", true),
+    ("xone-none-and-two", "ex:S sh:targetClass ex:Person ;\n\
+        sh:xone ( [ sh:property [ sh:path ex:name ; sh:minCount 1 ] ] [ sh:property [ sh:path ex:age ; sh:minCount 1 ] ] ) .", false),
+    ("under-property", "ex:S sh:targetClass ex:Person ;\n\
+        sh:property [ sh:path ex:name ; sh:or ( [ sh:datatype xsd:string ] [ sh:datatype xsd:boolean ] ) ] .", false),
+    ("under-property-not", "ex:S sh:targetNode ex:a ;\n\
+        sh:property [ sh:path ex:knows ; sh:not [ sh:property [ sh:path ex:name ; sh:minCount 1 ] ] ] .", false),
+    ("under-property-and-xone", "ex:S sh:targetNode ex:a ;\n\
+        sh:property [ sh:path ex:knows ; sh:and ( [ sh:class ex:Person ] [ sh:nodeKind sh:IRI ] ) ;\n\
+            sh:xone ( [ sh:class ex:Person ] [ sh:property [ sh:path ex:name ; sh:minCount 1 ] ] ) ] .", false),
+    ("under-node", "ex:S sh:targetNode ex:a ; sh:property [ sh:path ex:knows ; sh:node ex:T ] .\n\
+        ex:T sh:or ( [ sh:property [ sh:path ex:name ; sh:datatype xsd:string ; sh:minCount 1 ] ] [ sh:class ex:Robot ] ) .", false),
+    ("node-inside-operand", "ex:S sh:targetNode ex:a ; sh:or ( [ sh:node ex:Robot ] [ sh:node ex:Named ] ) .\n\
+        ex:Robot sh:class ex:Robot .\n\
+        ex:Named sh:property [ sh:path ex:name ; sh:minCount 1 ] .", true),
+    ("operand-with-target", "ex:S sh:targetNode ex:a ; sh:or ( ex:Named ) .\n\
+        ex:Named sh:targetNode ex:c ; sh:property [ sh:path ex:name ; sh:minCount 1 ] .", false),
+    ("sequence-path", "ex:S sh:targetNode ex:a ;\n\
+        sh:property [ sh:path ( ex:knows ex:name ) ; sh:minCount 3 ; sh:or ( [ sh:datatype xsd:string ] [ sh:datatype xsd:integer ] ) ] .", false),
+    ("sequence-path-conforms", "ex:S sh:targetNode ex:a ;\n\
+        sh:property [ sh:path ( ex:knows ex:name ) ; sh:minCount 1 ; sh:maxCount 1 ; sh:datatype xsd:integer ] .", true),
+];
+
+#[test]
+fn both_validators_agree_on_the_logical_constraints() {
+    for (name, body, conforms) in LOGICAL {
+        let case = Case {
+            name: format!("logical/{name}"),
+            data: LOGICAL_DATA.to_string(),
+            shapes: format!("{PREFIXES}{body}"),
+            expect: None,
+        };
+        let (rudof, core) = both(&case).expect("both validate");
+        assert_eq!(rudof, core, "[{}]", case.name);
+        assert_eq!(core.conforms, *conforms, "[{}] {core:#?}", case.name);
+        let component = name.split('-').next().unwrap();
+        if !conforms && ["or", "and", "not", "xone"].contains(&component) {
+            let expected = format!(
+                "<{SH}{}{}ConstraintComponent>",
+                component[..1].to_uppercase(),
+                &component[1..]
+            );
+            assert!(
+                core.results.iter().any(|r| r.component == expected),
+                "[{}] no {expected}: {core:#?}",
+                case.name
+            );
+        }
+        let rudof = ikigai_shacl::validate_report(&case.data, &case.shapes).unwrap();
+        let core = core_shacl::validate_report(&case.data, &case.shapes).unwrap();
+        let strip = |r: &ikigai_shacl::Report| -> Vec<(String, Option<String>, String, String)> {
+            r.violations
+                .iter()
+                .map(|v| {
+                    (
+                        v.focus_node.clone(),
+                        v.path.clone(),
+                        v.component.clone(),
+                        serde_json::to_string(&v.value).unwrap(),
+                    )
+                })
+                .collect()
+        };
+        assert_eq!(strip(&rudof), strip(&core), "[{}] JSON face", case.name);
+    }
+}
+
+#[test]
+fn one_failing_or_is_one_result() {
+    // SHACL 1.0 §4.6.2: a value node that conforms to no operand of `sh:or` is ONE result, from
+    // `sh:OrConstraintComponent`, with the value node as its value; the operands' own results
+    // are not reported. Two persons fail here (`ex:b`'s name is an integer, `ex:c` has none).
+    let shapes = format!(
+        "{PREFIXES}ex:S sh:targetClass ex:Person ;\n\
+         sh:or ( [ sh:property [ sh:path ex:name ; sh:datatype xsd:string ; sh:minCount 1 ] ] [ sh:class ex:Robot ] ) ."
+    );
+    for turtle in [
+        ikigai_shacl::validate_turtle(LOGICAL_DATA, &shapes).unwrap(),
+        core_shacl::validate_turtle(LOGICAL_DATA, &shapes).unwrap(),
+    ] {
+        let v = verdict(&turtle);
+        let summary: Vec<(String, String, Option<String>)> = v
+            .results
+            .iter()
+            .map(|r| (r.focus.clone(), r.component.clone(), r.value.clone()))
+            .collect();
+        let or = format!("<{SH}OrConstraintComponent>");
+        assert_eq!(
+            summary,
+            vec![
+                (
+                    "<http://example.org/b>".into(),
+                    or.clone(),
+                    Some("<http://example.org/b>".into())
+                ),
+                (
+                    "<http://example.org/c>".into(),
+                    or.clone(),
+                    Some("<http://example.org/c>".into())
+                ),
+            ],
+            "{turtle}"
+        );
+    }
+}
+
+#[test]
+fn a_cycle_through_an_operand_is_refused_by_the_subset() {
+    // The subset computes conformance bottom-up, each shape strictly below the one that refers
+    // to it, so a cycle of references through a logical operand is refused by name, as a cycle
+    // of `sh:node` references is. rudof answers a recursive shape over this finite data, and
+    // refuses one whose cycle passes through `sh:not` ("negative cycles (non-stratified)", shacl
+    // 0.3.42); it must do one or the other, never abort. The subset never answers in part.
+    for body in [
+        "ex:S sh:targetNode ex:a ; sh:or ( [ sh:class ex:Robot ] ex:T ) .\n\
+         ex:T sh:property [ sh:path ex:knows ; sh:node ex:S ] .",
+        "ex:S sh:targetNode ex:a ; sh:not [ sh:property [ sh:path ex:knows ; sh:and ( ex:S ) ] ] .",
+        "ex:S sh:targetNode ex:a ; sh:xone ( ex:S ) .",
+    ] {
+        let shapes = format!("{PREFIXES}{body}");
+        if let Err(e) = ikigai_shacl::validate_turtle(LOGICAL_DATA, &shapes) {
+            assert!(
+                e.to_string().contains("non-stratified"),
+                "rudof: {e}\n{body}"
+            );
+        }
+        let err = core_shacl::validate_turtle(LOGICAL_DATA, &shapes)
+            .expect_err("the subset validated a recursive shape");
+        let text = err.to_string();
+        assert!(
+            text.contains("recursive shape") && text.contains("`sh:or`"),
+            "{text}"
+        );
+    }
 }

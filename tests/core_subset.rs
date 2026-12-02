@@ -49,10 +49,6 @@ fn refused(body: &str, needle: &str) {
 fn every_shacl_term_outside_the_subset_is_refused_by_name() {
     // Constraint components the subset does not implement: each would change a verdict.
     for (term, body) in [
-        ("sh:or", "ex:S sh:targetClass ex:Person ; sh:or ( [ sh:class ex:A ] [ sh:class ex:B ] ) ."),
-        ("sh:and", "ex:S sh:targetClass ex:Person ; sh:and ( [ sh:class ex:A ] ) ."),
-        ("sh:not", "ex:S sh:targetClass ex:Person ; sh:not [ sh:class ex:A ] ."),
-        ("sh:xone", "ex:S sh:targetClass ex:Person ; sh:xone ( [ sh:class ex:A ] ) ."),
         ("sh:equals", "ex:S sh:targetClass ex:Person ; sh:property [ sh:path ex:name ; sh:equals ex:label ] ."),
         ("sh:disjoint", "ex:S sh:targetClass ex:Person ; sh:property [ sh:path ex:name ; sh:disjoint ex:label ] ."),
         ("sh:lessThan", "ex:S sh:targetClass ex:Person ; sh:property [ sh:path ex:name ; sh:lessThan ex:label ] ."),
@@ -79,8 +75,9 @@ fn every_shacl_term_outside_the_subset_is_refused_by_name() {
 fn a_complex_path_is_refused() {
     for path in [
         "[ sh:inversePath ex:knows ]",
-        "( ex:knows ex:name )",
         "[ sh:zeroOrMorePath ex:knows ]",
+        // A sequence is taken only of predicate IRIs.
+        "( ex:knows [ sh:inversePath ex:name ] )",
         "[ sh:alternativePath ( ex:knows ex:name ) ]",
     ] {
         let body = format!(
@@ -114,6 +111,38 @@ fn a_recursive_shape_is_refused() {
         "ex:S sh:targetNode ex:a ; sh:node ex:S .",
         "recursive shape",
     );
+    // A cycle through the operands of the logical constraints, which are shape references too.
+    for body in [
+        "ex:S sh:targetNode ex:a ; sh:or ( ex:T ) .\nex:T sh:property [ sh:path ex:knows ; sh:node ex:S ] .",
+        "ex:S sh:targetNode ex:a ; sh:and ( [ sh:class ex:Person ] ex:S ) .",
+        "ex:S sh:targetNode ex:a ; sh:not [ sh:xone ( ex:S ) ] .",
+    ] {
+        refused(body, "recursive shape");
+    }
+}
+
+#[test]
+fn the_logical_constraints_validate() {
+    // `ex:a` and `ex:b` are persons with names; neither is a robot.
+    for (body, conforms, violations) in [
+        ("ex:S sh:targetClass ex:Person ; sh:or ( [ sh:class ex:Robot ] [ sh:class ex:Person ] ) .", true, 0),
+        ("ex:S sh:targetClass ex:Person ; sh:or ( [ sh:class ex:Robot ] ) .", false, 2),
+        ("ex:S sh:targetClass ex:Person ; sh:and ( [ sh:class ex:Person ] [ sh:class ex:Robot ] ) .", false, 2),
+        ("ex:S sh:targetClass ex:Person ; sh:not [ sh:class ex:Robot ] .", true, 0),
+        ("ex:S sh:targetClass ex:Person ; sh:not [ sh:class ex:Person ] .", false, 2),
+        ("ex:S sh:targetClass ex:Person ; sh:xone ( [ sh:class ex:Person ] [ sh:class ex:Person ] ) .", false, 2),
+        ("ex:S sh:targetNode ex:a ; sh:property [ sh:path ( ex:knows ex:name ) ; sh:in ( \"Bob\" ) ; sh:minCount 1 ] .", true, 0),
+    ] {
+        let report = validate_report(DATA, &shapes(body)).unwrap_or_else(|e| panic!("{e}\n{body}"));
+        assert_eq!(report.conforms, conforms, "{body}");
+        assert_eq!(report.violations.len(), violations, "{body}");
+        if violations > 0 && body.contains("sh:or") {
+            assert_eq!(
+                report.violations[0].component,
+                "http://www.w3.org/ns/shacl#OrConstraintComponent"
+            );
+        }
+    }
 }
 
 #[test]
@@ -148,6 +177,20 @@ fn malformed_parameters_are_refused() {
             "node kinds",
         ),
         ("ex:S sh:targetClass \"Person\" .", "must be an IRI"),
+        // The operands of the logical constraints are shapes, in well-formed lists.
+        (
+            "ex:S sh:targetClass ex:Person ; sh:or ( ex:T \"not a shape\" ) .",
+            "must name a shape",
+        ),
+        ("ex:S sh:targetClass ex:Person ; sh:not \"T\" .", "must name a shape"),
+        (
+            "ex:S sh:targetClass ex:Person ; sh:xone ex:notAList .",
+            "well-formed RDF list",
+        ),
+        (
+            "ex:S sh:targetClass ex:Person ; sh:property [ sh:path ( ex:knows ) ; sh:minCount 1 ] .",
+            "at least two",
+        ),
         (
             "ex:S sh:targetClass ex:Person ; sh:class \"A\" .",
             "must be an IRI",
@@ -373,17 +416,24 @@ fn the_plan_shapes_validate_through_the_endpoint_in_this_build() {
     // Whichever validator this build serves `urn:shacl:validate` from, a plan door's request
     // (ikigai-cli's plan_space: the plan as `data`, ikigai_vocab::SHAPES inline, Turtle back)
     // answers with a report graph that says whether the plan conforms. The plan shapes carry
-    // `sh:select` and `sh:or`: the subset refuses them; rudof validates them.
+    // `sh:select`, `sh:or` and a sequence path: rudof validates them, and so does the subset
+    // with its `sparql` feature. A build without `sparql` has nothing to run `sh:select` with,
+    // and refuses the shapes naming that feature, never `sh:or`.
     let kernel = Kernel::new(Arc::new(ikigai_shacl::space()));
     let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/plans");
-    for (name, conforms) in [("ok-plan-linkcheck", true), ("bad-cli-two-feeds", false)] {
+    for (name, conforms) in [
+        ("ok-plan-linkcheck", true),
+        ("bad-cli-two-feeds", false),
+        ("ok-practice-check-blocked", true),
+        ("bad-practice-check-undated", false),
+    ] {
         let plan = std::fs::read_to_string(format!("{dir}/{name}.ttl")).unwrap();
         let report = issue(&kernel, &plan, ikigai_vocab::SHAPES, "text/turtle");
-        if !cfg!(feature = "rudof") {
-            let err = report.expect_err("the subset answered shapes containing sh:or");
+        if !cfg!(feature = "sparql") {
+            let err = report.expect_err("a build without `sparql` answered `sh:select`");
             assert!(
                 matches!(&err, Error::InvalidArgument { name, detail }
-                if name == "shapes" && (detail.contains("sh:or") || (!cfg!(feature = "sparql") && detail.contains("`sparql` feature")))),
+                if name == "shapes" && detail.contains("`sparql` feature") && !detail.contains("sh:or")),
                 "{err:?}"
             );
             continue;
@@ -450,6 +500,37 @@ fn case(name: &str, n: usize) -> (String, String) {
             shapes(&format!(
                 "ex:S sh:targetNode ex:n0 ; sh:property {}[ sh:path ex:next ; sh:nodeKind sh:Literal ]{} .\n",
                 "[ sh:path ex:next ; sh:property ".repeat(n),
+                " ]".repeat(n)
+            )),
+        ),
+        // The logical constraints at the same depth: `n` shapes, each requiring through `sh:or`
+        // (and `sh:and`, every tenth) that the next node conforms to the next shape, over a
+        // chain of `n` links. Each operand is a nested validation, answered bottom-up.
+        "operand-chain" => (
+            format!(
+                "@prefix ex: <http://example.org/> .\n{}ex:n{n} ex:last true .\n",
+                (0..n)
+                    .map(|i| format!("ex:n{i} ex:next ex:n{} .\n", i + 1))
+                    .collect::<String>()
+            ),
+            shapes(&format!(
+                "ex:S0 sh:targetNode ex:n0 .\n{}ex:S{n} sh:property [ sh:path ex:last ; sh:minCount 1 ] .\n",
+                (0..n)
+                    .map(|i| format!(
+                        "ex:S{i} sh:property [ sh:path ex:next ; sh:minCount 1 ; sh:{} ( [ sh:class ex:Never ] ex:S{} ) ] .\n",
+                        if i % 10 == 9 { "xone" } else { "or" },
+                        i + 1
+                    ))
+                    .collect::<String>()
+            )),
+        ),
+        // `sh:not` nested `n` deep in the shapes graph alone, around `sh:class ex:Never`, on one
+        // node. The node is not an `ex:Never`, so with `n` odd it conforms; even, it does not.
+        "not-nest" => (
+            "@prefix ex: <http://example.org/> .\nex:a ex:p 1 .\n".to_string(),
+            shapes(&format!(
+                "ex:S sh:targetNode ex:a ; {}sh:class ex:Never{} .\n",
+                "sh:not [ ".repeat(n),
                 " ]".repeat(n)
             )),
         ),
@@ -530,4 +611,15 @@ fn deep_nesting_validates_on_a_2_mib_thread() {
     let outcome = probe("property-nest", 20_000);
     // The innermost property shape requires a literal where the chain has an IRI.
     assert_eq!(outcome, "ok conforms=false violations=1");
+}
+
+#[test]
+fn deep_logical_operands_validate_on_a_2_mib_thread() {
+    // The logical constraints answer their operands bottom-up from the same stack `sh:node`
+    // uses: 20,000 nested `sh:or`/`sh:xone` operands along a 20,000-link chain, and 20,000
+    // `sh:not`s nested in the shapes graph, each on a 2 MiB thread in a child process.
+    let outcome = probe("operand-chain", 20_000);
+    assert_eq!(outcome, "ok conforms=true violations=0");
+    assert_eq!(probe("not-nest", 20_001), "ok conforms=true violations=0");
+    assert_eq!(probe("not-nest", 20_000), "ok conforms=false violations=1");
 }

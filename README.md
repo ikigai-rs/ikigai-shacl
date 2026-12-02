@@ -223,14 +223,21 @@ wasm-opt), the size it adds to a kernel that links ikigai-core alone:
 About half of what is left is the `regex` crate behind `sh:pattern`, taken with its `perf-*`
 features off (they were another 0.45 MB; matching stays linear time).
 
-**The subset** covers the constructs below. It refuses `ikigai_vocab::SHAPES` from
-vocab 0.5.7 because those shapes use `sh:or`; use the default rudof build for them:
+**The subset** covers the constructs below, which include everything `ikigai_vocab::SHAPES`
+(vocab 0.5.7) uses; its `sh:select` constraints need the `sparql` feature:
 
 - targets: `sh:targetClass` (instances through `rdfs:subClassOf*`), an implicit class target
   (a shape that is also an `rdfs:Class`), `sh:targetNode`, `sh:targetSubjectsOf`,
   `sh:targetObjectsOf`;
-- node shapes, and property shapes whose `sh:path` is one predicate IRI; `sh:property`,
-  `sh:node`, `sh:message` (its `{?this}`, `{?value}` and `{?path}` templates resolved);
+- node shapes, and property shapes whose `sh:path` is one predicate IRI or a sequence of two
+  or more predicate IRIs (`( ik:practiceCheck ik:checkResult )`, reported as rudof reports it);
+  `sh:property`, `sh:node`, `sh:message` (its `{?this}`, `{?value}` and `{?path}` templates
+  resolved);
+- the logical constraints `sh:not`, `sh:and`, `sh:or` and `sh:xone` (SHACL 1.0 §4.6): each
+  value node's conformance to the operand shapes, combined, with one result per value node that
+  fails (`sh:OrConstraintComponent` and its siblings), never the operands' own results. A
+  result carries the shape's `sh:message`, as SHACL says; rudof writes its own wording there
+  instead (it does the same for `sh:node`);
 - `sh:closed` with `sh:ignoredProperties`: a value node of a closed shape may have only the
   predicates of the shape's own `sh:property` shapes and those it ignores, and every other
   triple is one `sh:ClosedConstraintComponent` result, its predicate the result path and its
@@ -256,18 +263,20 @@ third of the room; this crate requires 0.3.42, which counts characters.
 `tests/string_length.rs` holds both validators to the character count.
 
 **It refuses everything else, by name.** Any other term of the SHACL namespace, as a predicate
-or as the class of an `rdf:type` (`sh:or`, `sh:not`, `sh:equals`, `sh:severity`,
-`sh:deactivated`, `sh:ask`, `sh:target`, `sh:SPARQLTarget`, …), a complex property path, a
-recursive shape (a cycle of `sh:node` / `sh:property` references), an RDF 1.2 triple term, and a
+or as the class of an `rdf:type` (`sh:equals`, `sh:qualifiedValueShape`, `sh:severity`,
+`sh:deactivated`, `sh:ask`, `sh:target`, `sh:SPARQLTarget`, …), a complex property path other
+than a sequence of predicates, a recursive shape (a cycle of `sh:node`, `sh:property`, `sh:not`,
+`sh:and`, `sh:or` or `sh:xone` references), an RDF 1.2 triple term, and a
 malformed parameter are each a typed `InvalidArgument` on `shapes` (or `data`) naming what was
 refused, before anything is validated. A bound must refuse, never truncate: a constraint the
 subset skipped would make data look conforming when it is not.
 
 **No recursion.** The shapes graph is compiled iteratively; a cycle of references is found with
-an explicit work list; conformance to a `sh:node` shape is computed bottom-up from an explicit
-stack; subclass closures and RDF lists are walked with a visited set.
+an explicit work list; conformance to a `sh:node` shape or to a logical operand is computed
+bottom-up from an explicit stack; subclass closures and RDF lists are walked with a visited set.
 `tests/core_subset.rs` validates a 20,000-shape `sh:node` chain over a 20,000-link chain of
-data, and 20,000 nested property shapes, from a 2 MiB thread in a child process, and refuses
+data, 20,000 nested property shapes, a 20,000-shape chain of `sh:or` and `sh:xone` operands and
+20,000 nested `sh:not`s, each from a 2 MiB thread in a child process, and refuses
 ledger #1326's recursive shape over a 30,000-link chain as a value.
 
 **Its SPARQL has the rudof path's guards**: each `sh:select` is checked against
@@ -291,8 +300,9 @@ Turtle nesting bound applies in every build.
 
 **Held to rudof's verdicts.** `tests/differential.rs` runs both validators over `tests/plans/`
 (valid plans copied from ikigai-vocab's fixtures and ikigai-cli's plan tests, and a plan that
-breaks each shape and each SPARQL constraint of the checked-in vocab 0.4.2 shapes, 78 in all, every file
-naming its source) and over the parity corpus, and requires the same `sh:conforms` and the same
+breaks each shape and each SPARQL constraint of the current `ikigai_vocab::SHAPES`, 81 in all,
+every file naming its source), over the parity corpus and over cases for each logical constraint
+(conforming and not, under `sh:property` and `sh:node`, with a cycle through an operand refused), and requires the same `sh:conforms` and the same
 results as (focus node, path, component, severity, value, source shape), read back from each
 engine's report graph, plus the same JSON face. Only two things differ, and both are stated
 there: a node minted under the report's skolem scheme compares as "a blank node" (the content
