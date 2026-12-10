@@ -210,6 +210,10 @@ optional = true
 version = "0.3"
 optional = true
 
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+# oxrdf 0.3.6 → rand 0.10 → getrandom 0.4 needs wasm_js on wasm32-unknown-unknown.
+getrandom04 = { package = "getrandom", version = "0.4", features = ["wasm_js"] }
+
 [features]
 # Three builds, each a superset of the one before (ledger #1176, #2107):
 #
