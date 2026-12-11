@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Builds for wasm32 again on a fresh resolve.
+
 ## 0.8.1
 
 - The subset validator (`rudof` off) implements `sh:not`, `sh:and`, `sh:or` and `sh:xone`
