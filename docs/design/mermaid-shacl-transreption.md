@@ -1,191 +1,137 @@
 # Mermaid class diagrams as SHACL resources
 
-Status: design spike, 2026-12-16. This proposes a deliberately small, versioned profile;
-it is not an implementation or a claim of Mermaid, SHACL, or accessibility conformance.
+Status: design spike, 2026-12-16. This is a proposal, not an implementation or a claim of Mermaid, SHACL, or accessibility conformance.
 
 ## Evidence and scope
 
-The [merweb README](https://github.com/KNowledgeOnWebScale/merweb) describes generating both
-shapes and vocabularies, mapping attribute and relationship cardinalities to counts, and
-using annotations for types, labels and comments. This reproduces the *documented premise*,
-not a runtime execution or a test of its output. It is sufficient to evaluate the proposed
-approach; no merweb code or examples are copied. Treat its ideas as inspiration only, as
-requested; do not import its implementation. Its README states a license, but that is not a
-license review of its files.
+The [merweb README](https://github.com/KNowledgeOnWebScale/merweb) describes generating shapes and vocabularies, mapping cardinalities to counts, and annotating types, labels and comments. This summarizes the documented premise; no runtime reproduction was performed. Use its ideas only: no implementation or examples are copied, and the license statement in its package is not a license review of its files.
 
-The [Mermaid class diagram syntax](https://mermaid.js.org/syntax/classDiagram.html) documents
-classes, members, relationships, cardinality labels, notes and whole-line `%%` comments. These
-are presentation constructs, not a SHACL semantics. The [IANA registry](https://www.iana.org/assignments/media-types/media-types.xhtml)
-lists `application/vnd.mermaid`, so use that registered type, not `text/vnd.mermaid`.
-[SHACL](https://www.w3.org/TR/shacl/) specifies the constraints below; [RDF Schema](https://www.w3.org/TR/rdf-schema/)
-specifies vocabulary terms and their entailment semantics. The [ferrigura-syntax documentation](https://docs.rs/ferrigura-syntax/latest/ferrigura_syntax/)
-claims a Rust class parser, a candidate to evaluate, not proof of bounded behavior or suitability.
-All sources were read on 2026-12-16.
+[Mermaid class syntax](https://mermaid.js.org/syntax/classDiagram.html) documents classes, attributes, relationships, cardinalities, notes, namespace blocks and class annotations. [Mermaid directives](https://mermaid.js.org/config/directives) use a `%%{` opener, even though directives are deprecated. [IANA](https://www.iana.org/assignments/media-types/media-types.xhtml) registers `application/vnd.mermaid`. [SHACL](https://www.w3.org/TR/shacl/) and [RDF Schema](https://www.w3.org/TR/rdf-schema/) define the target semantics. The existing integration points are [layer configuration and shape checks](https://github.com/ikigai-rs/ikigai-layers/blob/main/src/config.rs), [layer admission](https://github.com/ikigai-rs/ikigai-layers/blob/main/src/endpoints.rs), [layer shape fixtures](https://github.com/ikigai-rs/ikigai-layers/blob/main/tests/common/mod.rs), [UI resources](https://github.com/ikigai-rs/ikigai-ui/blob/main/README.md), [core transreptor descriptions](https://github.com/ikigai-rs/ikigai-core/blob/main/crates/ikigai-core/src/describe.rs), and the [log transreptor](https://github.com/ikigai-rs/ikigai-log/blob/main/src/lib.rs). Sources were read 2026-12-16; links to main can change.
 
 ## Profile and mapping
 
-Version 1 accepts a strict subset of `classDiagram`; unknown semantic syntax, ambiguous
-identifiers, duplicate declarations with conflicting meanings, and invalid annotations are
-errors, never silently discarded. A diagram must declare an absolute base IRI and profile
-version in comments. Local identifiers are unique ASCII identifiers; mint class and property
-IRIs from the base and identifiers with a specified escaping algorithm. A property identifier
-is globally unique within a diagram, or explicitly assigned an absolute IRI; reuse with
-conflicting types is an error. Shape IRIs live in a separate deterministic namespace derived
-from the base, not in the vocabulary namespace. Reject collisions. These rules are proposed
-for implementation and need test vectors before stabilization.
+Version 1 accepts a strict subset of `classDiagram`. Unknown semantic syntax, ambiguous identifiers, conflicting declarations and invalid annotations refuse the entire input. A header declares the version, absolute base IRI, and a prefix map. Class and property identifiers are unique ASCII identifiers; each may be assigned an absolute IRI or a prefixed IRI resolved against that map. Otherwise mint an IRI from the base and identifier with a specified escaping algorithm. Reject unresolved prefixes, collisions, conflicting definitions and nonabsolute resolved IRIs. Shape IRIs use a separate deterministic namespace; its escaping and collision rules need test vectors before stabilization.
 
 | Input | Shapes | Vocabulary and interpretation |
 |---|---|---|
-| `class C` | Named `sh:NodeShape`, `sh:targetClass C` | `C a rdfs:Class`; no default closed shape |
-| `+String name` in C | Property shape on C, `sh:path name`, `sh:datatype xsd:string` | `name a rdf:Property`; primitive types use a fixed table (`String`, `Integer`, `Decimal`, `Boolean`, `Date` to their XSD datatypes). Unknown types are errors. Visibility is presentation only; methods are refused. |
-| Field count annotation | `sh:minCount` and/or `sh:maxCount` | Omitted bounds mean zero and unbounded. Counts are nonnegative integers, min <= max. RDF counts distinct value nodes, not UML list positions. |
-| `C --> "0..1" D : p` | Property shape on C, `sh:path p`, `sh:class D`, min 0, max 1 | `p a rdf:Property`; the label is a required property identifier. Only directed `-->` is accepted for properties; the cardinality at D constrains C's values. Absent cardinality is 0..*; accept `1`, `0..1`, `*`, `1..*`, and `n..m` with numeric bounds. A cardinality at C requires an explicit inverse property and is refused in v1. |
-| `Parent <|-- Child` | No copied properties or extra shape constraint | `Child rdfs:subClassOf Parent`. SHACL's class/target semantics consider subclass paths available in the data graph; the application must supply the vocabulary in that graph or materialize the subclass triples. This is not shape inheritance. |
-| `note for C "..."` | None | `C rdfs:comment` plain literal; unattached notes are presentation only. Multiple notes give multiple comments. |
+| `class C` | Named `sh:NodeShape`, `sh:targetClass C` | `C a rdfs:Class`; open by default, closed required in layer use |
+| `+String name` in C | Named property shape, `sh:path name`, `sh:datatype xsd:string`, `sh:order` from field position, `sh:name` from its label | `name a rdf:Property` with `rdfs:label`; fixed types `String`, `Integer`, `Decimal`, `Boolean`, `Date`, `DateTime` map to XSD datatypes. An `IRI` field emits `sh:nodeKind sh:IRI`, no datatype. Visibility is presentation only; methods are refused. |
+| Field count annotation | `sh:minCount` and/or `sh:maxCount` | Omitted bounds mean zero and unbounded; nonnegative integers, min <= max. RDF counts distinct value nodes, not UML list positions. |
+| `C --> "0..1" D : p` | Property shape on C, `sh:path p`, `sh:class D`, counts 0 and 1 | `p a rdf:Property`; the label is a required property identifier. Only directed `-->` is accepted; the cardinality at D constrains C's values. Absent cardinality is 0..*; accept `1`, `0..1`, `*`, `1..*`, and numeric `n..m`. A cardinality at C requires an inverse property and is refused in v1. |
+| `Parent <|-- Child` | No copied properties or extra shape constraint | `Child rdfs:subClassOf Parent`. SHACL target and class semantics use subclass paths in the data graph; supply or materialize the vocabulary there. This is not shape inheritance. |
+| `note for C "..."` | None | `C rdfs:comment` plain literal; unattached notes are presentation only. |
 
-RDFS `domain` and `range` infer types rather than validate values, so v1 does not generate
-them implicitly. Association aggregation, composition, bidirectional links, arbitrary labels,
-class-typed fields, generics, operations, directives and executable links are refused until
-their semantics are specified. Styling and direction can be ignored only when explicitly
-listed as presentation-only in the profile; do not mistake them for constraints.
+RDFS `domain` and `range` infer types rather than validate values, so v1 does not generate them implicitly. Refuse namespace blocks, `<<annotation>>` class annotations, aggregation, composition, bidirectional links, arbitrary labels, class-typed fields, generics, operations, directives and executable links. Ignore styling and direction only when explicitly listed as presentation-only in the profile.
 
-Mermaid has no native closed-shape, numeric value-range, or `sh:in` constraint semantics.
-Use whole-line comments, ignored by Mermaid renderers, with a reserved prefix and a strict
-JSON object per line, for example:
+Mermaid has no native closed-shape, numeric value-range, `sh:maxLength`, node-kind, or `sh:in` constraint semantics. Use whole-line comments with a reserved prefix and a strict JSON object per line. Keep `{` away from the `%%` opener: `%%{` starts a directive, not our comment. A fixture must render and parse the `%% ikigai-shacl: {...}` form and refuse `%%{...}%%` as a directive. The comments are invisible in the rendered diagram, so an editor must also expose them as readable text.
 
 ```mermaid
 classDiagram
-%% ikigai-shacl: {"version":1,"base":"https://example.org/contact#"}
-%% ikigai-shacl: {"class":"Contact","closed":true}
-%% ikigai-shacl: {"class":"Contact","field":"name","minCount":1,"maxCount":1}
-%% ikigai-shacl: {"class":"Contact","field":"age","minInclusive":0,"maxInclusive":130}
-%% ikigai-shacl: {"class":"Contact","field":"status","in":["active","inactive"]}
-class Contact {
-  +String name
-  +Integer age
-  +String status
+%% ikigai-shacl: {"version":1,"base":"https://example.org/contact#","prefixes":{"ik":"https://ikigai-rs.dev/ns#","prov":"http://www.w3.org/ns/prov#","dcterms":"http://purl.org/dc/terms/"}}
+%% ikigai-shacl: {"class":"Message","iri":"ik:Message","closed":true}
+%% ikigai-shacl: {"class":"Message","field":"body","iri":"ik:body","minCount":1,"maxCount":1,"maxLength":4000}
+%% ikigai-shacl: {"class":"Message","field":"author","iri":"prov:wasAttributedTo","minCount":1,"maxCount":1}
+%% ikigai-shacl: {"class":"Message","field":"created","iri":"dcterms:created","minCount":1,"maxCount":1}
+%% ikigai-shacl: {"class":"Message","field":"seq","iri":"ik:seq","minCount":1,"maxCount":1}
+class Message {
+  +String body
+  +IRI author
+  +DateTime created
+  +Integer seq
 }
 ```
 
-The header occurs exactly once; annotation targets use declared identifiers, are independent
-of source order, and each key occurs at most once per target. Unknown keys, duplicate keys,
-wrong JSON types, invalid IRI, unsupported datatype and incompatible constraints refuse the
-whole input with a location. `in` strings here are `xsd:string` literals; numeric bounds are
-integer literals for integer fields. Other RDF terms require a future typed encoding. Closed
-emits `sh:closed true` and `sh:ignoredProperties ( rdf:type )`; its allowed paths are precisely
-the explicitly declared property shapes. In particular, a subclass does not inherit the
-parent's allowed properties in a closed shape; declare them on the subclass or refuse that
-model. No network fetch, imports, external contexts, or execution is needed. The comments
-are invisible in the rendered diagram, so the editor must also expose them as readable text.
+The header occurs exactly once. Targets use declared identifiers, are independent of source order, and each key occurs at most once per target. Unknown or duplicate keys, wrong JSON types, invalid IRIs and incompatible constraints refuse the input with a location. `minInclusive` and `maxInclusive` apply to compatible numeric fields, and `in` is an array of strings encoded as `xsd:string` RDF literals; other terms need a future typed encoding. `maxLength` is a nonnegative integer. Closed emits `sh:closed true` and an explicitly named `sh:ignoredProperties` list containing `rdf:type`; allowed paths are the shape's property paths.
+
+A closed parent shape also targets subclass instances when the subclass triples are available. Therefore a property declared only on a subclass would violate the parent's closed check. V1 refuses a closed class with any transitive subclass that adds a path absent from that class; it does not silently widen the parent. Layer use requires every generated class shape to be closed, so such a hierarchy must be remodeled. No network fetch, imports, external contexts or execution is needed.
 
 ## Example: a layer and a form
 
-Compile the Contact diagram above to a combined Turtle graph containing, in addition to the
-class and property declarations, the following equivalent shape fragment:
+The diagram above compiles to a combined Turtle graph, including these shape and vocabulary triples (the full graph also declares and labels the properties). All property shapes and list cells have deterministic IRIs, not blank nodes:
 
 ```turtle
-@prefix ex: <https://example.org/contact#> .
 @prefix shape: <https://example.org/contact-shape#> .
 @prefix sh: <http://www.w3.org/ns/shacl#> .
 @prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
 @prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
-shape:Contact a sh:NodeShape ; sh:targetClass ex:Contact ; sh:closed true ;
-  sh:ignoredProperties ( rdf:type ) ;
-  sh:property [ sh:path ex:name ; sh:datatype xsd:string ; sh:minCount 1 ; sh:maxCount 1 ],
-    [ sh:path ex:age ; sh:datatype xsd:integer ; sh:minInclusive 0 ; sh:maxInclusive 130 ],
-    [ sh:path ex:status ; sh:datatype xsd:string ; sh:in ( "active" "inactive" ) ] .
+@prefix ik: <https://ikigai-rs.dev/ns#> .
+@prefix prov: <http://www.w3.org/ns/prov#> .
+@prefix dcterms: <http://purl.org/dc/terms/> .
+ik:Message a rdfs:Class ; rdfs:label "Message" .
+shape:Message a sh:NodeShape ; sh:targetClass ik:Message ; sh:closed true ;
+  sh:ignoredProperties shape:Message-ignored-1 ;
+  sh:property shape:Message-body, shape:Message-author, shape:Message-created, shape:Message-seq .
+shape:Message-ignored-1 rdf:first rdf:type ; rdf:rest rdf:nil .
+shape:Message-body sh:path ik:body ; sh:name "body" ; sh:order 1 ; sh:datatype xsd:string ; sh:minCount 1 ; sh:maxCount 1 ; sh:maxLength 4000 .
+shape:Message-author sh:path prov:wasAttributedTo ; sh:name "author" ; sh:order 2 ; sh:nodeKind sh:IRI ; sh:minCount 1 ; sh:maxCount 1 .
+shape:Message-created sh:path dcterms:created ; sh:name "created" ; sh:order 3 ; sh:datatype xsd:dateTime ; sh:minCount 1 ; sh:maxCount 1 .
+shape:Message-seq sh:path ik:seq ; sh:name "seq" ; sh:order 4 ; sh:datatype xsd:integer ; sh:minCount 1 ; sh:maxCount 1 .
 ```
 
-Here the proposed shape namespace rule maps a base ending in `#` to the same base with
-`-shape#` appended before the fragment marker; other base forms must be specified before
-implementation. A layer resolves the diagram resource, compiles it, and supplies its Turtle as
-`shapes` to `urn:shacl:validate` along with the instance data. For example, a Contact with a
-name and `ex:age 131` fails the inclusive maximum; an unlisted predicate fails closed.
-An ikigai-ui form reads the *same compiled shapes*: a required name field, an integer input
-with range hints, and an optional status choice. It submits RDF with `rdf:type ex:Contact`
-and displays the actual validation report. The form is a proposed consumer, not a currently
-implemented integration; constraints remain authoritative at validation, even if a control
-cannot express them. Labels, keyboard operation, error association, and nonvisual access
-need evaluation in that host, not inference from this example.
+For this example the proposed shape namespace maps a base ending in `#` to the base with `-shape` before `#`; other base forms and unambiguous IRI escaping must be specified. List cells, including `sh:in` cells, are named deterministically by owner, constraint and position; collisions are refused.
+
+An operator explicitly sources the diagram as `text/turtle` with consent to the lossy conversion, writes the result to the `.ttl` file named in the layer TOML, and opens the host. This is a proposed workflow, not an existing command. The host reads and checks that file at open, requires closed node shapes, and skolemizes it. It calls `ikigai_shacl::validate_report` directly on the stamped entry; it does not bind or call `urn:shacl:validate`. The writer supplies a Message and body; the host adds `prov:wasAttributedTo`, `dcterms:created` and `ik:seq`, all admitted by the shape. An extra predicate or a body longer than 4000 characters fails. A host accepting a diagram directly is a separate future item. Persisted Turtle must be regenerated after source or compiler changes and the host reopened to load it.
+
+Bind the compiled shapes at the existing `urn:iki:ui:shape:type:{class}` for UI view labels, order and layout. UI forms today derive from action contracts, not those shapes: an end-to-end Message form therefore needs a future shape-to-contract adapter that exposes the body input and excludes host-stamped fields, then uses `urn:iki:ui:form:resource:{iri}` for the layer action. The same diagram can drive the adapter, but that adapter and its mapping are not implemented. The host displays validation errors; keyboard operation, error association and nonvisual access need evaluation in that host.
 
 ## Reverse face and round trips
 
-A Turtle shapes resource can have a Mermaid face. Recognize only the profile's named node
-shapes, direct IRI paths, supported datatypes, counts, class targets, closed/ignored-properties,
-ranges and string `sh:in`; use accompanying vocabulary for class names, subclass edges and
-comments. Emit deterministic ordering and the reserved comments. The forward-then-reverse
-contract is semantic equivalence of the supported generated triples (modulo blank-node identity
-and triple order), not original text, layout, comments, visibility, or ordering. Reverse then
-forward has that guarantee only for graphs proven to be in the profile, including vocabulary;
-SHACL alone cannot recover omitted vocabulary or the original field names. A read-only view
-of other shapes must clearly list unsupported triples and be marked lossy; it must not be
-accepted as a replacement source. An editable lossless face must refuse unsupported or
-ambiguous shapes, including complex paths, SPARQL, arbitrary ignored properties and extra
-triples, rather than silently delete them. Avoid promising arbitrary SHACL round trips.
+A Turtle shapes-and-vocabulary resource can have a Mermaid view. Recognize only named profile node and property shapes, direct IRI paths, supported datatypes and node kinds, counts, names, order, targets, closed/ignored-properties, ranges, maximum length and string `sh:in`; use vocabulary for class IRIs, subclass edges, labels and notes. Emit deterministic ordering, IRIs and reserved comments. Forward then strict reverse then forward preserves the supported generated RDF triples, including named list cells and field order, irrespective of triple serialization order; it does not preserve original text, layout, ordinary comments or visibility. Reverse then forward has this guarantee only for graphs proven to be in the profile, including vocabulary and the deterministic naming scheme. SHACL alone cannot recover omitted vocabulary or original identifiers.
+
+A read-only view of other shapes must list unsupported triples and be marked lossy; never accept it as a replacement source. A strict editable view refuses unsupported or ambiguous shapes, including complex paths, SPARQL, arbitrary ignored properties and extra triples. The reverse projection is lossy as a general media-type conversion even though the restricted graph subset has a semantic round trip.
 
 ## Resource map and cache
 
-Names are proposed, singular and type first; keyed partitions are logical resource keys, not
-claims that these resources exist today.
+These names are proposals; sets are partitioned by the keyed suffix shown, and `{iri}` is the whole input resource IRI, not a profile-version path segment. Profile version is in the diagram document or an explicit argument. The UI name is an existing external integration point.
 
-| Kind | Proposed resource or partition | Inputs and dependency |
+| Kind | Resource or partition | Meaning |
 |---|---|---|
-| Set | `diagram:mermaid` | Diagram collection, partitioned by stable diagram IRI; each atom has an `application/vnd.mermaid` face. |
-| Atom | `diagram:mermaid/{diagram-id}` | Authored text and its revision/thread. |
-| Composition | `shape:compile/{diagram-id}/{profile-version}` | Resolve the diagram atom; compile shapes and vocabulary together as `text/turtle`. This is transreption, not a second authored copy. |
-| View | `shape:diagram/{shape-id}/{profile-version}` | Resolve a shapes-and-vocabulary graph; present the supported profile as `application/vnd.mermaid` with explicit loss status. |
-| Composition | `report:validation/{data-id}/{shape-id}` | Existing `urn:shacl:validate` consumes data and compiled shape graph; this row describes its role, not a new endpoint. |
-| View | `form:shape/{shape-id}` | UI consumes compiled shape, keyed by shape identity and revision; form state belongs to the host. |
+| Set | `urn:shacl:diagram:iri:` | Mermaid diagram atoms keyed by diagram IRI |
+| Atom | `urn:shacl:diagram:iri:{iri}` | Authored diagram, `application/vnd.mermaid` face |
+| Set | `urn:shacl:shape:diagram:` | Compiled graph compositions keyed by diagram IRI |
+| Composition | `urn:shacl:shape:diagram:{iri}` | Resolve the diagram and project to combined `text/turtle` shapes and vocabulary |
+| Set | `urn:shacl:diagram:shape:` | Reverse views keyed by shapes resource IRI |
+| View | `urn:shacl:diagram:shape:{iri}` | Mermaid projection of a shapes-and-vocabulary graph |
+| View | `urn:iki:ui:shape:type:{class}` | Existing UI lookup, bound by the host to the compiled class shape |
 
-The precise ikigai identifiers and API need alignment with the host before implementation.
-Compilation is pure for source bytes, profile, base and compiler version. Cache keys include
-all of them and any resolved input identity; no ambient clock, network or locale. A referenced
-diagram contributes its dependency thread to the compiled result; changing it cuts that thread
-and recomputes downstream shapes, form metadata and validation. Inline source has no external
-thread. Never cache partial output or an error as a successful graph. Pin the compiler/profile
-version so upgrades invalidate output; canonical ordering makes repeated output stable.
+Add `urn:shacl:mermaid:transrept` in ikigai-shacl, described with `Description::transreptor(["application/vnd.mermaid"], ["text/turtle"]).lossy()`. The default declaration is lossless, but this projection drops visibility and ordinary comments. The planner selects lossy edges only with caller consent under `TransreptionPolicy` and reports the lossy step. The reverse view is likewise a projection; any separately registered reverse transreptor must declare itself lossy too. A strict semantic round trip within the profile does not turn the general edge into a lossless one.
 
-## Build items
+Compilation is deterministic for its source and profile. The diagram IRI is a recorded dependency of the composition, cut by a Sink or file watcher when the diagram changes; the kernel cache handles dependency invalidation without hand-built cache keys. Inline bytes have no external dependency. Never return a partial graph as success. For persisted output such as a layer's `.ttl`, record source revision, profile and compiler version and regenerate on change; the kernel cache itself needs no compiler-version key designed here.
 
-Each item can ship and be reviewed independently; none is implemented by this spike.
+## Parser choice and build items
 
-1. Specify the v1 grammar, identifier and annotation encoding, shape namespace, errors and
-   deterministic serialization; add positive, negative, collision and Mermaid-renderer
-   compatibility fixtures. Include closed shapes and the Contact example.
-2. Evaluate `ferrigura-syntax` against those fixtures, license, dependency footprint, native
-   and wasm builds, panic/stack behavior and bounded parsing. Prefer a small iterative parser
-   for the strict subset if those guarantees cannot be established; never accept a parser's
-   unsupported constructs by dropping them. Pin an assessed version.
-3. Add a pure compiler and Turtle face with byte, line length, class, field, relation,
-   annotation, identifier, literal, output triple and output byte limits. Check input bytes
-   before parsing; use iterative traversal, checked arithmetic and bounded allocations. Pick
-   numeric limits from measurement before shipping. At each limit test exactly-at and one-over;
-   refuse with a typed, located error before emitting any graph, never truncate.
-4. Wire referenced and inline source into the resource and dependency thread; test same input
-   determinism, cache hit, diagram edit invalidation, profile upgrade and refusal propagation.
-5. Add a strict reverse face with graph-size, list-length and traversal bounds, round-trip graph
-   comparisons and explicit loss diagnostics. Test unsupported SHACL and malicious cyclic lists.
-6. Integrate the example with the validator and a host form; test valid data, missing required
-   name, age 131, extra predicate and a changed diagram invalidating compiled output. Evaluate
-   the actual form with keyboard and assistive technology before claiming accessibility.
+Candidate metadata below is from the respective crates.io API on 2026-12-16; age is since first publication, not evidence of maturity. License fields do not replace dependency license review.
+
+| Candidate | Version; license | Age and assessment |
+|---|---|---|
+| [ferrigura-syntax](https://crates.io/crates/ferrigura-syntax) | 0.13.0; MIT | First published 2026-10-21, about eight weeks old; 18 releases. Rust class parser, but direct parser limits, AST coverage and wasm need measurement. |
+| [merman](https://crates.io/crates/merman) | 0.12.5; MIT OR Apache-2.0 | First published 2026-02-23, about ten months old; headless Mermaid implementation. Evaluate its parser API, dependencies and ability to retain and reject unsupported constructs. |
+| [tree-sitter-mermaid](https://crates.io/crates/tree-sitter-mermaid) | 0.3.6; MIT | First published 2026-08-18, about four months old; evaluate class grammar coverage, error recovery, native and wasm footprint and bounded traversal. |
+
+Each item can ship and be reviewed independently; none is implemented here.
+
+1. Specify the v1 grammar, prefixes, identifier escaping, annotations, deterministic names, errors and serialization. Add positive and negative fixtures, collision tests, closed hierarchy cases, the Message example and renderer compatibility fixtures including the directive opener.
+2. Evaluate all three candidates against the fixtures, license and transitive dependencies, native/wasm, panic and stack behavior and bounded parsing. Pin an assessed version. Use a small iterative private parser only if no crate meets the requirements; its source must comment why no crate can serve. Never silently drop unsupported syntax.
+3. Implement the pure compiler with byte, line length, class, field, relation, annotation, identifier, literal, output triple and output byte limits. Parse annotation JSON with `serde_json`'s enabled default recursion limit; do not enable `unbounded_depth`. Line length alone does not bound nesting. Use iterative traversal, checked arithmetic and bounded allocation. Measure numeric limits; test at and one over each limit and refuse before emitting a graph.
+4. Declare the lossy endpoint and wire referenced and inline input, recorded dependency and invalidation. Test consent and selection, determinism, cache hit, Sink or watcher change, persisted-output regeneration and refusal propagation.
+5. Implement strict reverse and lossy read-only views with graph-size, list-length and traversal limits; reuse `src/depth.rs` `check_shapes_structure` before recursive shape processing. Test supported graph round trips, unsupported SHACL, cycles and depth limits.
+6. Exercise the Message layer workflow and future form adapter: valid stamped entry, missing body, long body, extra predicate, and changed diagram followed by regeneration and host reopen. Evaluate the actual form with keyboard and assistive technology before claiming accessibility.
 
 ## Deferrals
 
 | Deferred | Trigger | Check by |
 |---|---|---|
-| Broad Mermaid syntax, associations in both directions and collection ordering | A concrete authoring case requires one and defines its RDF meaning | 2027-03-31 |
-| Arbitrary SHACL reverse editing and preservation of unknown triples | A real shape set cannot use the strict profile and a safe preservation design is proposed | 2027-03-31 |
+| Broad Mermaid syntax and ordered collections | A concrete authoring case defines RDF meaning and bounded fixtures | 2027-03-31 |
+| Arbitrary SHACL reverse editing and unknown-triple preservation | A real shape set requires it and a safe preservation design is proposed | 2027-03-31 |
 | Typed `sh:in`, language tags, complex paths, imports and SPARQL | A consumer supplies fixtures and bounded semantics | 2027-06-30 |
-| Visual diagram editor and accessible form integration | The compiler and host APIs exist and a host commits to usability testing | 2027-06-30 |
-| Parser choice and numeric resource limits | Fixture corpus and native/wasm measurements are available | 2027-03-31 |
+| Layer host accepting diagrams directly | File-based compilation proves useful and the host has a bounded reload design | 2027-06-30 |
+| Shape-to-contract adapter, visual editor and accessible form | Compiler and host APIs exist and a host commits to usability testing | 2027-06-30 |
+| Parser and numeric limits | Fixture corpus and native/wasm measurements are available | 2027-03-31 |
 
 ## Decisions for Brian
 
-1. Approve the strict comment-annotated profile and registered media type, or choose a
-   different authoring syntax before the grammar is fixed.
-2. Approve one combined Turtle graph and the explicit subclass/closed-shape behavior; decide
-   whether consumers can reliably supply vocabulary triples to validation's data graph.
-3. Approve strict lossless editing plus a visibly lossy read-only reverse view, rather than
-   claiming general SHACL round trips.
-4. Choose ownership and schedule for the bounded parser evaluation, resource wiring, and UI
-   integration; no parser, resource name, numeric limit or accessibility result is final yet.
+1. Approve the strict comment-annotated profile, registered media type and explicit refusal of unsupported syntax.
+2. Approve one combined Turtle graph, closed-layer restrictions and the rule refusing subclass-only fields under closed parents; decide how consumers supply vocabulary triples in the data graph.
+3. Approve lossy transreptor declarations and caller consent, plus strict semantic round trips for the supported profile and visibly lossy read-only views otherwise.
+4. Assign ownership and schedule for parser evaluation, bounded resource wiring, persisted layer output and the UI contract adapter. Parser choice, numeric limits and accessibility results remain open.
