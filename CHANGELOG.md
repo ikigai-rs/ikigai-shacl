@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Specify the [JSON Schema profile](docs/json-profile.md) and add bounded JSON parsing
+  and skolemized instance encoding.
 - Builds for wasm32 again on a fresh resolve.
 
 ## 0.8.1

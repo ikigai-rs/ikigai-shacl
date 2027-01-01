@@ -16,6 +16,9 @@ reading `urn:kernel:actions` can reach either one.
 (exported as `ikigai_shacl::SPACE_ID`); that is the name `urn:kernel:topology`, the space
 diagrams and `answered_by` show for it.
 
+The separate [JSON profile](docs/json-profile.md) defines the schema conversion contract.
+Its Rust helpers parse bounded JSON and encode instances as skolemized RDF.
+
 ## The report graph has no blank nodes
 
 rudof's `to_rdf` mints a blank node for the report, one per result, and passes through
