@@ -17,14 +17,18 @@ pub const MAX_IRI_BYTES: usize = 4096;
 pub const MAX_EXPONENT: i64 = 1_000_000;
 
 /// The offending document, decoded JSON Pointer and reason. The root pointer is empty.
+/// More fields and reasons come with the schema adapters, so neither is exhaustive.
 #[derive(Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Refusal {
     pub input: &'static str,
     pub pointer: String,
     pub reason: Reason,
 }
 
+/// Why an input was refused. `docs/json-profile.md` lists the reasons still to come.
 #[derive(Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Reason {
     Limit(&'static str, usize),
     Syntax(u64),

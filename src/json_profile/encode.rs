@@ -8,6 +8,7 @@ const NS: &str = "urn:iki:json:v1:";
 
 /// One complete, skolemized graph and its interpretation.
 #[derive(Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Instance {
     /// Absolute focus IRI, without angle brackets.
     pub focus: String,
