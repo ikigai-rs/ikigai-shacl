@@ -45,6 +45,7 @@ use ikigai_core::{
 
 pub mod core_shacl;
 mod depth;
+pub mod json_profile;
 mod naming;
 #[cfg(feature = "rudof")]
 mod rudof_engine;
